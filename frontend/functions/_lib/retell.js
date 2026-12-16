@@ -4,6 +4,7 @@
 import { TOOL_DEFS } from "./tools.js";
 import { demoKnowledge } from "./tenants.js";
 import { hasDB } from "./db.js";
+import { availabilityNote } from "./owner.js";
 
 const API = (env) => env.RETELL_BASE_URL || "https://api.retellai.com";
 
@@ -42,6 +43,7 @@ export async function voicePrompt(env, tenant) {
   const hours = Object.entries(tenant.hours || {}).map(([d, h]) => `${d}: ${h ? `${h[0]}–${h[1]}` : "closed"}`).join(", ");
   const services = (tenant.services || []).map((s) => `${s.name} — ${s.minutes} min${s.price ? `, $${s.price}` : ""}${s.note ? ` (${s.note})` : ""}`).join("\n");
   const knowledge = docs.map((d) => `### ${d.title}\n${d.content}`).join("\n\n").slice(0, 9000);
+  const live = await availabilityNote(env, tenant.id);
   return [
     tenant.persona,
     "",
@@ -53,6 +55,7 @@ export async function voicePrompt(env, tenant) {
     "## Knowledge",
     knowledge || "(none)",
     "",
+    ...(live ? [live, ""] : []),
     "## Escalation rules",
     tenant.escalation || "Escalate when the caller asks for a person or the request is outside what you know.",
     "",

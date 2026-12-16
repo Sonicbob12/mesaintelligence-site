@@ -10,6 +10,7 @@ import { retrieve } from "./retrieval.js";
 import { TOOL_DEFS, runTool } from "./tools.js";
 import { runModel } from "./anthropic.js";
 import { nowDescription } from "./time.js";
+import { availabilityNote } from "./owner.js";
 
 const MAX_CHARS = 600;           // per user message
 const DEMO_MAX_TURNS = 14;       // per demo conversation
@@ -36,7 +37,7 @@ export async function* agentTurn({ env, tenant, conversation, message, channel =
 
   // ---- context ----
   const docs = await retrieve(env, tenant.id, text, 4);
-  const system = buildSystem(tenant, docs, channel);
+  const system = buildSystem(tenant, docs, channel, await availabilityNote(env, tenant.id));
   const history = trimHistory(conversation.messages || []);
   const messages = [...history, { role: "user", content: text }];
 
@@ -64,7 +65,7 @@ export function newConversation(tenant, channel, externalId = null) {
   return { id: id("cv"), tenant_id: tenant.id, channel, external_id: externalId, messages: [], turns: 0 };
 }
 
-function buildSystem(tenant, docs, channel) {
+function buildSystem(tenant, docs, channel, live = "") {
   const hours = Object.entries(tenant.hours || {}).map(([d, h]) => `${d}: ${h ? `${h[0]}–${h[1]}` : "closed"}`).join(", ");
   const services = (tenant.services || []).map((s) => `${s.name} — ${s.minutes} min${s.price ? `, $${s.price}` : ""}${s.note ? ` (${s.note})` : ""}`).join("\n");
   const knowledge = docs.length ? docs.map((d) => `### ${d.title}\n${d.content}`).join("\n\n") : "(no matching notes — if the question needs facts you don't have, say so and offer a callback)";
@@ -80,6 +81,7 @@ function buildSystem(tenant, docs, channel) {
     `## Knowledge (retrieved for this message)`,
     knowledge,
     "",
+    ...(live ? [live, ""] : []),
     `## Escalation rules`,
     tenant.escalation || "Escalate when the customer asks for a person or the request is outside what you know.",
     "",
