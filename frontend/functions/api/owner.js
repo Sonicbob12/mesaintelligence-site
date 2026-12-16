@@ -12,12 +12,13 @@
 //   POST { op:"litter", litter:{…} } / { op:"delete_litter", id }
 //   POST { op:"waitlist", entry:{…} } / { op:"move_waitlist", id, dir:"up"|"down" } / { op:"delete_waitlist", id }
 //   POST { op:"photo", photo:{ id, caption, gallery } } / { op:"delete_photo", id }      (upload: POST /api/owner/photo)
+//   POST { op:"settings", settings:{ deposit:{ zelle, name, min, max, price, message } } }   how the owner takes deposits (private)
 //   POST { op:"password", current, password } / { op:"logout" }
 import { listItems, upsertItem, deleteItem, listLeads, updateLead, ITEM_STATUSES, LEAD_STATUSES } from "../_lib/tracker.js";
 import {
   login, peekToken, setPasswordWithToken, forgotPassword, sessionFromRequest, logout, changePassword,
   listPhotos, updatePhoto, deletePhoto, listLitters, upsertLitter, deleteLitter,
-  listWaitlist, upsertWaitlist, moveWaitlist, deleteWaitlist, LITTER_STATUSES, WAITLIST_STATUSES,
+  listWaitlist, upsertWaitlist, moveWaitlist, deleteWaitlist, getSettings, saveSettings, LITTER_STATUSES, WAITLIST_STATUSES,
 } from "../_lib/owner.js";
 import { refreshAgentIfChanged } from "../_lib/owner_agent.js";
 import { CORS, ownerAuth } from "../_lib/owner_http.js";
@@ -33,9 +34,9 @@ export async function onRequestGet({ request, env }) {
   const a = await ownerAuth(request, env);
   if (!a) return out({ detail: "Please log in." }, 401);
   const { tenant, session } = a, origin = originOf(request, env);
-  const [items, leads, photos, litters, waitlist] = await Promise.all([
+  const [items, leads, photos, litters, waitlist, settings] = await Promise.all([
     listItems(env, tenant.id, { includePrivate: true }), listLeads(env, tenant.id), listPhotos(env, tenant.id, origin),
-    listLitters(env, tenant.id, { includePrivate: true }), listWaitlist(env, tenant.id),
+    listLitters(env, tenant.id, { includePrivate: true }), listWaitlist(env, tenant.id), getSettings(env, tenant.id),
   ]);
   let calls = [], visits = [];
   if (hasDB(env)) {
@@ -46,7 +47,7 @@ export async function onRequestGet({ request, env }) {
     business: { id: tenant.id, name: tenant.name, timezone: tenant.timezone, phone: tenant.voice_number || null },
     user: { email: session.user.email, name: session.user.name || null },
     item_statuses: ITEM_STATUSES, lead_statuses: LEAD_STATUSES, litter_statuses: LITTER_STATUSES, waitlist_statuses: WAITLIST_STATUSES,
-    items, leads, calls, visits, photos, litters, waitlist,
+    items, leads, calls, visits, photos, litters, waitlist, settings,
   });
 }
 
@@ -77,6 +78,7 @@ export async function onRequestPost({ request, env, waitUntil }) {
         case "waitlist": return { entry: await upsertWaitlist(env, tid, b.entry || {}) };
         case "move_waitlist": await moveWaitlist(env, tid, String(b.id || ""), b.dir === "up" ? "up" : "down"); return {};
         case "delete_waitlist": await deleteWaitlist(env, tid, String(b.id || "")); return {};
+        case "settings": return { settings: await saveSettings(env, tid, b.settings || {}) };
         case "photo": await updatePhoto(env, tid, b.photo || {}); return {};
         case "delete_photo": await deletePhoto(env, tid, String(b.id || "")); return {};
         case "password": await changePassword(env, session, b.current, b.password); return {};

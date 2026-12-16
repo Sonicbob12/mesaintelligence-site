@@ -7,6 +7,7 @@
 //   site_photos     photos the owner uploads (resized in the browser, stored as a BLOB, served by /api/site/photo/<id>).
 //   site_litters    upcoming / current litters shown on the client website.
 //   site_waitlist   the waiting list: people who join on the website or are added by hand, in order.
+//   site_settings   the owner's own settings (today: how they take deposits). Private — never sent to the public site.
 //
 // Schema self-applies on first use, like tracker.js — nothing to run by hand.
 
@@ -42,11 +43,15 @@ export async function ensureOwnerSchema(env) {
     status TEXT NOT NULL DEFAULT 'waiting', notes TEXT, source TEXT NOT NULL DEFAULT 'manual', details_json TEXT,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
   await run("CREATE INDEX IF NOT EXISTS site_waitlist_tenant ON site_waitlist (tenant_id, sort)");
+  try { await run("ALTER TABLE site_waitlist ADD COLUMN deposit TEXT"); }
+  catch (e) { if (!/duplicate column/i.test(String(e?.message || e))) throw e; }
+  await run("CREATE TABLE IF NOT EXISTS site_settings (tenant_id TEXT PRIMARY KEY, settings_json TEXT NOT NULL, updated_at INTEGER NOT NULL)");
   schemaReady = true;
 }
 
 export const LITTER_STATUSES = ["planned", "expecting", "born", "closed", "hidden"];
-export const WAITLIST_STATUSES = ["waiting", "contacted", "deposit", "matched", "removed"];
+// approved = the owner has OK'd them and asked for a deposit; deposit = the deposit has arrived.
+export const WAITLIST_STATUSES = ["waiting", "contacted", "approved", "deposit", "matched", "removed"];
 export const MAX_PHOTO_BYTES = 1500000; // D1 caps a value at 2 MB; the browser resizes well under this
 export const MAX_PHOTOS = 300;
 
@@ -346,16 +351,17 @@ export async function upsertWaitlist(env, tenantId, w, { source = "manual", deta
     name, phone: clip(w.phone, 40), email: clip(w.email, 200), city: clip(w.city, 120), preference: clip(w.preference, 200),
     litter_id: w.litter_id && /^lt_[a-z0-9]+$/i.test(w.litter_id) ? w.litter_id : null,
     status: WAITLIST_STATUSES.includes(w.status) ? w.status : existing?.status || "waiting", notes: clip(w.notes, 2000),
+    deposit: w.deposit === undefined ? existing?.deposit ?? null : clip(w.deposit, 120),
   };
   if (existing) {
-    await env.DB.prepare("UPDATE site_waitlist SET name=?, phone=?, email=?, city=?, preference=?, litter_id=?, status=?, notes=?, updated_at=? WHERE id = ? AND tenant_id = ?")
-      .bind(fields.name, fields.phone, fields.email, fields.city, fields.preference, fields.litter_id, fields.status, fields.notes, t, existing.id, tenantId).run();
+    await env.DB.prepare("UPDATE site_waitlist SET name=?, phone=?, email=?, city=?, preference=?, litter_id=?, status=?, notes=?, deposit=?, updated_at=? WHERE id = ? AND tenant_id = ?")
+      .bind(fields.name, fields.phone, fields.email, fields.city, fields.preference, fields.litter_id, fields.status, fields.notes, fields.deposit, t, existing.id, tenantId).run();
     return { ...existing, ...fields };
   }
   const last = await env.DB.prepare("SELECT MAX(sort) AS hi FROM site_waitlist WHERE tenant_id = ?").bind(tenantId).first();
   const rec = { id: id("wl"), sort: (last?.hi ?? 0) + 10, ...fields, source };
-  await env.DB.prepare("INSERT INTO site_waitlist (id, tenant_id, sort, name, phone, email, city, preference, litter_id, status, notes, source, details_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-    .bind(rec.id, tenantId, rec.sort, rec.name, rec.phone, rec.email, rec.city, rec.preference, rec.litter_id, rec.status, rec.notes, source, details ? JSON.stringify(details) : null, t, t).run();
+  await env.DB.prepare("INSERT INTO site_waitlist (id, tenant_id, sort, name, phone, email, city, preference, litter_id, status, notes, deposit, source, details_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .bind(rec.id, tenantId, rec.sort, rec.name, rec.phone, rec.email, rec.city, rec.preference, rec.litter_id, rec.status, rec.notes, rec.deposit, source, details ? JSON.stringify(details) : null, t, t).run();
   return rec;
 }
 
@@ -373,6 +379,28 @@ export async function moveWaitlist(env, tenantId, entryId, dir) {
 export async function deleteWaitlist(env, tenantId, entryId) {
   await ensureOwnerSchema(env);
   await env.DB.prepare("DELETE FROM site_waitlist WHERE id = ? AND tenant_id = ?").bind(entryId, tenantId).run();
+}
+
+// ---------- owner settings ----------
+// How the owner takes deposits. Shown only inside their admin page, where it fills in the message they send to
+// someone they've approved; it is never part of a public response or the AI agent's prompt.
+function cleanSettings(x) {
+  const d = x && typeof x.deposit === "object" && x.deposit ? x.deposit : {};
+  return { deposit: { zelle: clip(d.zelle, 120), name: clip(d.name, 80), min: clip(d.min, 20), max: clip(d.max, 20), price: clip(d.price, 20), message: clip(d.message, 1500) } };
+}
+
+export async function getSettings(env, tenantId) {
+  if (!hasDB(env)) return null;
+  await ensureOwnerSchema(env);
+  const row = await env.DB.prepare("SELECT settings_json FROM site_settings WHERE tenant_id = ?").bind(tenantId).first();
+  return row ? cleanSettings(safeJSON(row.settings_json, {})) : null;
+}
+
+export async function saveSettings(env, tenantId, settings) {
+  await ensureOwnerSchema(env);
+  const clean = cleanSettings(settings);
+  await env.DB.prepare("INSERT INTO site_settings (tenant_id, settings_json, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(tenant_id) DO UPDATE SET settings_json = ?2, updated_at = ?3").bind(tenantId, JSON.stringify(clean), now()).run();
+  return clean;
 }
 
 // ---------- what the AI agent is told ----------
